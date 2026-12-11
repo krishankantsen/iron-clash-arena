@@ -1,5 +1,5 @@
 import * as T from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {createHuman,animateHuman} from './human-animation.js';
 import {fighters,stages} from './config.js';
 /** Renderer owns all visuals; the simulation never depends on loaded assets. */
 export function createGraphics(canvas){
@@ -30,7 +30,7 @@ for(let j=-7;j<=7;j++){let x=j*2.2;if(i===2){mesh(stageRoot,new T.CylinderGeomet
 box(stageRoot,steel,35,.32,.75,0,i===2?5.25:1,-5.5);
 for(let j=-1;j<=1;j++){let l=new T.PointLight(s.glow,18,8);l.position.set(j*5,2,-4.4);stageRoot.add(l);}
 }
-const loader=new GLTFLoader();
+// Human assets are loaded lazily and cached by human-animation.js.
 /** Anatomical fallback with tapered limbs, textured clothing and physically based materials. */
 function build(id){let d=fighters[id],root=group(scene),b=group(root,0,1.13,0),skin=mat(d.skin,0,.75),cloth=mat(0x272a31,0,.91),armor=mat(d.color,.32,.41),black=mat(0x161820,.08,.83),trim=mat(0xb6a080,.56,.48);cloth.bumpMap=texture;cloth.bumpScale=.024;armor.bumpMap=texture;armor.bumpScale=.009;
 let bulk=d.hp>110?1.15:d.hp<96?.93:1;b.scale.x=bulk;
@@ -43,17 +43,22 @@ oval(head,black,0,-.105,.169,.055,.006,.006);
 if([2,3,7].includes(id))oval(head,cloth,0,-.075,.09,.153,.072,.09);if([4,6].includes(id))box(head,armor,.33,.045,.06,0,.11,.145);
 const arms=[],legs=[];for(let k of [-1,1]){let a=group(b,k*.35,.53,0);oval(a,armor,0,-.025,0,.16,.17,.18);oval(a,skin,0,-.20,0,.11,.21,.115);let e=group(a,0,-.37,0);oval(e,cloth,0,-.14,0,.105,.17,.112);oval(e,armor,0,-.25,0,.117,.14,.119);oval(e,black,0,-.35,.015,.115,.095,.11);box(e,trim,.18,.038,.19,0,-.21,0);arms.push([a,e]);let h=group(b,k*.16,-.04,0);oval(h,cloth,0,-.22,0,.143,.27,.155);let knee=group(h,0,-.48,0);oval(knee,armor,0,.01,.06,.126,.13,.12);oval(knee,cloth,0,-.20,0,.105,.24,.11);oval(knee,black,0,-.41,.075,.115,.10,.20);legs.push([h,knee]);}
 let model={root,b,arms,legs,external:null,dead:false};
-if(d.model)loader.load(d.model,gltf=>{if(model.dead){dispose(gltf.scene);return;}let obj=gltf.scene;let bounds=new T.Box3().setFromObject(obj),size=bounds.getSize(new T.Vector3());if(size.y<.001)return;obj.scale.multiplyScalar(2.22/size.y);bounds.setFromObject(obj);obj.position.y-=bounds.min.y;obj.rotation.y=d.rotation||0;obj.traverse(o=>{if(o.isMesh){o.castShadow=o.receiveShadow=true;}});root.add(obj);let mixer=new T.AnimationMixer(obj),clips=new Map(gltf.animations.map(c=>[c.name.toLowerCase(),mixer.clipAction(c)]));if(!clips.has('idle')){root.remove(obj);dispose(obj);return;}model.external={obj,mixer,clips,current:null};},undefined,()=>{/* Fallback remains available. */});
+if(d.model)createHuman(d).then(human=>{
+ if(model.dead){human.dispose();return;}
+ root.add(human.wrapper);model.external=human;b.visible=false;
+}).catch(error=>{if(!model.dead){console.error('Human asset failed:',d.name,error);document.getElementById('assetStatus').textContent='Some human assets could not load; fallback characters are active.';}});
 return model;}
-function pair(next){if(ids.join()===next.join())return;models.forEach(m=>{m.dead=true;dispose(m.root)});models=next.map(build);ids=next.slice();}
+function pair(next){if(ids.join()===next.join())return;models.forEach(m=>{m.dead=true;m.external?.dispose();dispose(m.root)});document.getElementById('assetStatus').textContent='Loading human fighters…';models=next.map(build);ids=next.slice();}
 const sparks=[];let sm=new T.MeshBasicMaterial({color:0xffc16f});for(let i=0;i<32;i++){let o=mesh(scene,new T.SphereGeometry(.038,6,5),sm);o.visible=false;sparks.push({o,v:new T.Vector3(),life:0});}
 let shake=0,lastHit=0;
-function pose(m,p,t,dt){m.root.position.set(p.x,p.y,p.z);m.root.rotation.y=p.face;m.root.rotation.z=p.hp<=0?-1.45:0;if(!p.hp)m.root.position.y=.4;
-let moving=Math.hypot(p.mx,p.mz)>.1,clip=!p.hp?'knockout':p.attack|| (p.hit?'hit':p.guard?'guard':moving?'walk':'idle');
-let ext=m.external,action=ext?.clips.get(clip);m.b.visible=!action;if(ext){ext.obj.visible=!!action;if(action){if(ext.current!==action){ext.current?.fadeOut(.12);action.reset().fadeIn(.12).play();ext.current=action;}ext.mixer.update(dt);}}
+function pose(m,p,t,dt){
+m.root.position.set(p.x,p.y,p.z);m.root.rotation.y=p.face;
+const moving=Math.hypot(p.mx,p.mz)>.1;
+if(m.external){m.root.rotation.z=0;m.b.visible=false;animateHuman(m.external,p,dt);return;}
+m.root.rotation.z=p.hp<=0?-1.45:0;if(!p.hp)m.root.position.y=.4;m.b.visible=true;
 let w=moving?Math.sin(t*13):0;m.b.position.y=1.13+Math.abs(w)*.035+Math.sin(t*3)*.012;m.b.rotation.set(p.hit?-.13:0,0,p.hit?.07:0);for(let i=0;i<2;i++){let [a,e]=m.arms[i],[h,k]=m.legs[i];a.rotation.set(-.85+w*.12*(i?1:-1),0,i?-.17:.17);e.rotation.x=-1.4;h.rotation.x=w*.47*(i?1:-1);k.rotation.x=Math.max(0,-h.rotation.x*.8);}if(p.guard)for(let [a,e] of m.arms){a.rotation.x=-1.55;e.rotation.x=-1.5;}
 if(p.attack){let f=Math.sin(Math.min(1,p.at/p.duration)*Math.PI);if(p.attack==='kick'||p.attack==='special'){m.legs[1][0].rotation.x=-f*1.95;m.legs[1][1].rotation.x=.2*(1-f);m.b.rotation.y=f*(p.attack==='special'?.62:.22);}else{let [a,e]=m.arms[p.attack==='heavy'?1:0];a.rotation.x=-.8-f*.86;e.rotation.x=-1.4*(1-f);m.b.rotation.y=f*.4;}}}
 camera.position.set(0,3,9);
 function render(state,dt,t,menu){arena(state.arena);pair(state.ids);if(state.hits!==lastHit){if(state.hits>lastHit){shake=.18;for(let p of sparks){p.life=.23+Math.random()*.23;p.o.position.set(...state.impact);p.v.set((Math.random()-.5)*8,Math.random()*5,(Math.random()-.5)*6);p.o.visible=true;}}lastHit=state.hits;}for(let p of sparks)if(p.life>0){p.life-=dt;p.o.position.addScaledVector(p.v,dt);p.v.y-=dt*9;p.o.visible=p.life>0;}
-models.forEach((m,i)=>pose(m,state.p[i],t,dt));const [a,b]=state.p,mid=(a.x+b.x)/2,z=(a.z+b.z)/2;shake=Math.max(0,shake-dt);let target=menu?new T.Vector3(-1.5,2.7,7.8):new T.Vector3(mid+(Math.random()-.5)*shake,3.1,Math.max(7.8,Math.abs(a.x-b.x)*1.18+4.5)*(innerWidth/innerHeight<1.1?1.4:1)+z*.4);camera.position.lerp(target,.09);camera.lookAt(menu?-1.5:mid,1.28,z);renderer.render(scene,camera);}
+models.forEach((m,i)=>pose(m,state.p[i],t,dt));if(models.length===2&&models.every(m=>m.external))document.getElementById('assetStatus').textContent='Rigged humans / combat animations ready';const [a,b]=state.p,mid=(a.x+b.x)/2,z=(a.z+b.z)/2;shake=Math.max(0,shake-dt);let target=menu?new T.Vector3(-1.5,2.7,7.8):new T.Vector3(mid+(Math.random()-.5)*shake,3.1,Math.max(7.8,Math.abs(a.x-b.x)*1.18+4.5)*(innerWidth/innerHeight<1.1?1.4:1)+z*.4);camera.position.lerp(target,.09);camera.lookAt(menu?-1.5:mid,1.28,z);renderer.render(scene,camera);}
 return {render,quality};}

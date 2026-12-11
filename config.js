@@ -1,8 +1,9 @@
-/** Original fighter definitions and optional licensed, local GLB files. */
+import { HUMAN_CAST } from './human-assets.js';
+/** Original gameplay roster, with licensed skinned human models and shared compatible animations. */
 export const fighters=[
 ['Ronin','Balanced',0xad3928,0xc28f72,3.5,1,100],['Titan','Power',0x285e99,0x9c674d,2.8,1.24,115],['Viper','Speed',0x426d35,0xd2a286,4.5,.86,94],['Phantom','Counter',0x75419b,0x9e775e,3.9,.96,100],['Blaze','Rushdown',0xe27b25,0xb87752,4.1,1.05,96],['Atlas','Tank',0x67717a,0x82573e,2.6,1.29,120],['Frost','Technical',0x4ba7ae,0xe1b29a,3.7,1.02,100],['Raven','All-rounder',0x454b63,0xaa7c65,3.6,1.08,102]
-].map(([name,style,color,skin,speed,power,hp])=>({name,style,color,skin,speed,power,hp,model:null,rotation:0}));
-/** To activate a GLB, set model to './assets/ronin.glb' etc. Include idle, walk, punch, kick, heavy, special, guard, hit, knockout clips (case-insensitive). */
+].map(([name,style,color,skin,speed,power,hp],id)=>({name,style,color,skin,speed:speed*.55,power,hp,model:'characters/'+HUMAN_CAST[id][0]+'.glb',gender:HUMAN_CAST[id][1],rotation:0}));
+/** Models face +Z. All models share the Rocketbox Biped naming convention. */
 export const stages=[
 {bg:0x111721,ground:0x35383e,key:0xffc4a0,rim:0x599bff,glow:0xff6434},
 {bg:0x0a142a,ground:0x30364b,key:0xb1cbff,rim:0x9775ff,glow:0x65aaff},
