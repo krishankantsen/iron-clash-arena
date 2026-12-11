@@ -1,6 +1,7 @@
 import * as T from 'three';
 import {RGBELoader} from 'three/addons/loaders/RGBELoader.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {createHuman,animateHuman} from './human-animation.js';
 import {fighters,stages} from './config.js';
 /** Renderer owns all visuals; the simulation never depends on loaded assets. */
@@ -36,6 +37,29 @@ const oval=(p,m,x,y,z,a,b,c)=>{let o=mesh(p,new T.SphereGeometry(1,24,16),m,x,y,
 function dispose(root){root.removeFromParent();root.traverse(o=>{o.geometry?.dispose();if(o.material){for(let m of Array.isArray(o.material)?o.material:[o.material])m.dispose();}});}
 function grain(){let c=document.createElement('canvas');c.width=c.height=128;let ctx=c.getContext('2d'),im=ctx.createImageData(128,128);let seed=27;for(let i=0;i<im.data.length;i+=4){seed=(seed*1664525+1013904223)>>>0;let v=170+(seed%80);im.data[i]=im.data[i+1]=im.data[i+2]=v;im.data[i+3]=255;}ctx.putImageData(im,0,0);let t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;return t;}const texture=grain();
 let stageRoot,stageId=-1,models=[],ids=[];
+/** Batch static geometry by material: hundreds of decorative objects become a handful
+ * of draw calls. Keep lights and instanced floor meshes untouched. */
+function batchStage(root){
+ root.updateMatrixWorld(true);const batches=new Map();
+ for(const object of root.children){
+  if(!object.isMesh||object.isInstancedMesh||Array.isArray(object.material))continue;
+  const key=object.material.uuid;if(!batches.has(key))batches.set(key,[]);
+  batches.get(key).push(object);
+ }
+ for(const objects of batches.values()){
+  if(objects.length<2)continue;
+  const geos=objects.map(o=>o.geometry.clone().applyMatrix4(o.matrixWorld));let combined;
+  try{combined=mergeGeometries(geos,false);}catch{}finally{geos.forEach(g=>g.dispose());}
+  if(!combined)continue;
+  const result=new T.Mesh(combined,objects[0].material);result.receiveShadow=true;result.castShadow=false;
+  root.add(result);for(const o of objects){o.removeFromParent();o.geometry.dispose();}
+ }
+}
+const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=64;
+const shadowCtx=shadowCanvas.getContext('2d'),shadowGradient=shadowCtx.createRadialGradient(32,32,3,32,32,32);
+shadowGradient.addColorStop(0,'rgba(0,0,0,.65)');shadowGradient.addColorStop(.5,'rgba(0,0,0,.3)');shadowGradient.addColorStop(1,'rgba(0,0,0,0)');shadowCtx.fillStyle=shadowGradient;shadowCtx.fillRect(0,0,64,64);
+const shadowTexture=new T.CanvasTexture(shadowCanvas);
+
 function arena(i){if(i===stageId)return;stageId=i;if(stageRoot)dispose(stageRoot);stageRoot=group(scene);let s=stages[i];scene.background=new T.Color(s.bg);scene.fog=new T.FogExp2(s.bg,.034);key.color.setHex(s.key);rim.color.setHex(s.rim);environment(i);
 let ground=mat(s.ground,.34,.72);ground.bumpMap=texture;ground.bumpScale=.045;const plane=mesh(stageRoot,new T.PlaneGeometry(100,100),ground,0,-.12,0);plane.rotation.x=-Math.PI/2;
 let tile=mat(s.ground,.32,.65),tile2=mat(new T.Color(s.ground).multiplyScalar(.78),.18,.83);tile.bumpMap=tile2.bumpMap=texture;tile.bumpScale=tile2.bumpScale=.025;
@@ -54,7 +78,7 @@ if(i===0){
 }else{
  for(let j=-3;j<=3;j++){const x=j*4.6;box(stageRoot,dark,4.4,.25,2,x,4.9,-6);box(stageRoot,steel,4.3,.22,2.45,x,5.2,-6);box(stageRoot,dark,3.8,.18,2.9,x,5.42,-6);for(let k=0;k<3;k++)box(stageRoot,steel,1.15+k*.4,.16,.95+k*.25,x,.08+k*.12,-5.25);}
 }
-for(let j=-1;j<=1;j++){let l=new T.PointLight(s.glow,18,8);l.position.set(j*5,2,-4.4);stageRoot.add(l);}
+for(let j=-1;j<=1;j++){let l=new T.PointLight(s.glow,9,8);l.position.set(j*5,2,-4.4);stageRoot.add(l);}batchStage(stageRoot);
 }
 // Human assets are loaded lazily and cached by human-animation.js.
 /** Anatomical fallback with tapered limbs, textured clothing and physically based materials. */
@@ -68,17 +92,18 @@ for(let k of [-1,1]){oval(head,skin,k*.18,-.02,0,.037,.066,.046);oval(head,black
 oval(head,black,0,-.105,.169,.055,.006,.006);
 if([2,3,7].includes(id))oval(head,cloth,0,-.075,.09,.153,.072,.09);if([4,6].includes(id))box(head,armor,.33,.045,.06,0,.11,.145);
 const arms=[],legs=[];for(let k of [-1,1]){let a=group(b,k*.35,.53,0);oval(a,armor,0,-.025,0,.16,.17,.18);oval(a,skin,0,-.20,0,.11,.21,.115);let e=group(a,0,-.37,0);oval(e,cloth,0,-.14,0,.105,.17,.112);oval(e,armor,0,-.25,0,.117,.14,.119);oval(e,black,0,-.35,.015,.115,.095,.11);box(e,trim,.18,.038,.19,0,-.21,0);arms.push([a,e]);let h=group(b,k*.16,-.04,0);oval(h,cloth,0,-.22,0,.143,.27,.155);let knee=group(h,0,-.48,0);oval(knee,armor,0,.01,.06,.126,.13,.12);oval(knee,cloth,0,-.20,0,.105,.24,.11);oval(knee,black,0,-.41,.075,.115,.10,.20);legs.push([h,knee]);}
-let model={root,b,arms,legs,external:null,dead:false};
+const shadow=new T.Mesh(new T.PlaneGeometry(1.25,.85),new T.MeshBasicMaterial({map:shadowTexture,transparent:true,depthWrite:false,opacity:.9}));shadow.rotation.x=-Math.PI/2;scene.add(shadow);
+let model={root,b,arms,legs,shadow,external:null,dead:false};
 if(d.model)createHuman(d,{experimental}).then(human=>{
  if(model.dead){human.dispose();return;}
  root.add(human.wrapper);model.external=human;b.visible=false;
 }).catch(error=>{if(!model.dead){console.error('Human asset failed:',d.name,error);model.failed=true;document.getElementById('assetStatus').textContent='Some human assets could not load; fallback characters are active.';}});
 return model;}
-function pair(next){if(ids.join()===next.join())return;models.forEach(m=>{m.dead=true;m.external?.dispose();dispose(m.root)});document.getElementById('assetStatus').textContent='Loading human fighters…';models=next.map(build);ids=next.slice();}
+function pair(next){if(ids.join()===next.join())return;models.forEach(m=>{m.dead=true;m.external?.dispose();dispose(m.shadow);dispose(m.root)});document.getElementById('assetStatus').textContent='Loading human fighters…';models=next.map(build);ids=next.slice();}
 const sparks=[];let sm=new T.MeshBasicMaterial({color:0xffc16f});for(let i=0;i<32;i++){let o=mesh(scene,new T.SphereGeometry(.038,6,5),sm);o.visible=false;sparks.push({o,v:new T.Vector3(),life:0});}
 let shake=0,lastHit=0,history=[],replay=null,previousPhase='',previousRound=0,previousIds='',sampleTime=0;
 function pose(m,p,t,dt){
-m.root.position.set(p.x,p.y,p.z);m.root.rotation.y=p.face;
+m.root.position.set(p.x,p.y,p.z);m.root.rotation.y=p.face;m.shadow.position.set(p.x,.018,p.z);m.shadow.rotation.z=-p.face;m.shadow.material.opacity=Math.max(.25,.9-p.y*.45);
 const moving=Math.hypot(p.mx,p.mz)>.1;
 if(m.external){m.root.rotation.z=T.MathUtils.lerp(m.root.rotation.z,p.hp>0&&p.hit&&p.hitKind!=='block'?-.035:0,1-Math.exp(-dt*14));m.b.visible=false;try{animateHuman(m.external,p,dt);return;}catch(error){console.warn('Fighter animation failed; using fallback',error);m.external.dispose();m.external=null;m.failed=true;m.b.visible=true;}}
 m.root.rotation.z=p.hp<=0?-1.45:0;if(!p.hp)m.root.position.y=.4;m.b.visible=true;
@@ -114,4 +139,4 @@ function replayState(state,dt,menu){
 }
 function render(state,dt,t,menu){const liveDt=dt;const view=replayState(state,dt,menu);state=view.state;dt=view.dt;arena(state.arena);pair(state.ids);if(state.hits!==lastHit){if(state.hits>lastHit){shake=.18;for(let p of sparks){p.life=.23+Math.random()*.23;p.o.position.set(...state.impact);p.v.set((Math.random()-.5)*8,Math.random()*5,(Math.random()-.5)*6);p.o.visible=true;}}lastHit=state.hits;}for(let p of sparks)if(p.life>0){p.life-=dt;p.o.position.addScaledVector(p.v,dt);p.v.y-=dt*9;p.o.visible=p.life>0;}
 models.forEach((m,i)=>pose(m,state.p[i],t,dt));if(models.length===2&&models.every(m=>m.external))document.getElementById('assetStatus').textContent=models.some(m=>m.external.recorded.size)?'Experimental capture active / '+models.map(m=>m.external.recorded.size).join(' + ')+' captured attacks':'3D fighters ready / stable animations';const [a,b]=state.p,mid=(a.x+b.x)/2,z=(a.z+b.z)/2;shake=Math.max(0,shake-dt);let target=menu?new T.Vector3(-1.5,2.35,6.2):new T.Vector3(mid+(Math.random()-.5)*shake,2.25,z+Math.max(5.7,Math.hypot(a.x-b.x,a.z-b.z)*1.25+3.5)*(innerWidth/innerHeight<1.1?1.4:1));if(view.active){const angle=Math.sin(t*.7)*.35;target.set(mid+Math.sin(angle)*5.3,2.1,z+Math.cos(angle)*5.3);if(innerWidth/innerHeight<1.1)target.z+=1.5;}camera.position.lerp(target,1-Math.exp(-liveDt*(view.active?4:6)));camera.fov=T.MathUtils.lerp(camera.fov,view.active?36:42,1-Math.exp(-liveDt*5));camera.updateProjectionMatrix();camera.lookAt(menu?-1.5:mid,view.active?1.05:1.15,z);renderer.render(scene,camera);return view.active;}
-return {render,quality,dispose(){disposed=true;environmentTicket++;removeEventListener('resize',resize);models.forEach(m=>{m.dead=true;m.external?.dispose();dispose(m.root);});if(stageRoot)dispose(stageRoot);fallback?.dispose();for(const promise of environments.values())promise.then(p=>p.dispose()).catch(()=>{});pmrem?.dispose();texture.dispose();renderer.dispose();}};}
+return {render,quality,dispose(){disposed=true;environmentTicket++;removeEventListener('resize',resize);models.forEach(m=>{m.dead=true;m.external?.dispose();dispose(m.shadow);dispose(m.root);});if(stageRoot)dispose(stageRoot);fallback?.dispose();for(const promise of environments.values())promise.then(p=>p.dispose()).catch(()=>{});pmrem?.dispose();texture.dispose();shadowTexture.dispose();renderer.dispose();}};}
