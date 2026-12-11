@@ -1,4 +1,6 @@
 import * as T from 'three';
+import {RGBELoader} from 'three/addons/loaders/RGBELoader.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {createHuman,animateHuman} from './human-animation.js';
 import {fighters,stages} from './config.js';
 /** Renderer owns all visuals; the simulation never depends on loaded assets. */
@@ -6,9 +8,23 @@ export function createGraphics(canvas){
 const scene=new T.Scene(), camera=new T.PerspectiveCamera(42,innerWidth/innerHeight,.1,100);
 const renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
 renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.14;renderer.outputColorSpace=T.SRGBColorSpace;
-const hemi=new T.HemisphereLight(0xd5e1ff,0x514035,1.8);scene.add(hemi);
+// Prefilter real HDR lighting once per stage; a local studio probe keeps offline builds usable.
+const pmrem=new T.PMREMGenerator(renderer),roomProbe=new RoomEnvironment();
+const fallback=pmrem.fromScene(roomProbe,.04);roomProbe.dispose();scene.environment=fallback.texture;
+const environments=new Map(),hdrNames=['industrial_workshop_foundry','hotel_rooftop_balcony','courtyard'];
+let environmentTicket=0;
+function environment(i){
+ const ticket=++environmentTicket;scene.environment=fallback.texture;scene.environmentIntensity=.7;
+ if(!environments.has(i)){
+  const load=new RGBELoader().loadAsync('./assets/hdr/'+hdrNames[i]+'.hdr').then(hdr=>{
+   const probe=pmrem.fromEquirectangular(hdr);hdr.dispose();return probe;
+  });environments.set(i,load);load.catch(()=>environments.delete(i));
+ }
+ environments.get(i).then(probe=>{if(ticket===environmentTicket){scene.environment=probe.texture;scene.environmentIntensity=.85;}}).catch(()=>{});
+}
+const hemi=new T.HemisphereLight(0xd5e1ff,0x514035,.65);scene.add(hemi);
 function light(color,intensity,x,y,z){let l=new T.DirectionalLight(color,intensity);l.position.set(x,y,z);scene.add(l);return l}
-const key=light(0xffd6b3,3.4,-5,8,6),rim=light(0x689cff,3.1,5,4,-5);key.castShadow=true;Object.assign(key.shadow.camera,{left:-10,right:10,top:8,bottom:-8});key.shadow.bias=-.0003;key.shadow.normalBias=.025;
+const key=light(0xffd6b3,2.5,-5,8,6),rim=light(0x689cff,1.7,5,4,-5);key.castShadow=true;Object.assign(key.shadow.camera,{left:-10,right:10,top:8,bottom:-8});key.shadow.bias=-.0003;key.shadow.normalBias=.025;
 function resize(){camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);}
 function quality(high){renderer.setPixelRatio(Math.min(devicePixelRatio,high?1.8:1));key.shadow.mapSize.set(high?2048:512,high?2048:512);key.shadow.map?.dispose();key.shadow.map=null;resize();}
 quality(true);addEventListener('resize',resize);
@@ -20,7 +36,7 @@ const oval=(p,m,x,y,z,a,b,c)=>{let o=mesh(p,new T.SphereGeometry(1,24,16),m,x,y,
 function dispose(root){root.removeFromParent();root.traverse(o=>{o.geometry?.dispose();if(o.material){for(let m of Array.isArray(o.material)?o.material:[o.material])m.dispose();}});}
 function grain(){let c=document.createElement('canvas');c.width=c.height=128;let ctx=c.getContext('2d'),im=ctx.createImageData(128,128);let seed=27;for(let i=0;i<im.data.length;i+=4){seed=(seed*1664525+1013904223)>>>0;let v=170+(seed%80);im.data[i]=im.data[i+1]=im.data[i+2]=v;im.data[i+3]=255;}ctx.putImageData(im,0,0);let t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;return t;}const texture=grain();
 let stageRoot,stageId=-1,models=[],ids=[];
-function arena(i){if(i===stageId)return;stageId=i;if(stageRoot)dispose(stageRoot);stageRoot=group(scene);let s=stages[i];scene.background=new T.Color(s.bg);scene.fog=new T.FogExp2(s.bg,.034);key.color.setHex(s.key);rim.color.setHex(s.rim);
+function arena(i){if(i===stageId)return;stageId=i;if(stageRoot)dispose(stageRoot);stageRoot=group(scene);let s=stages[i];scene.background=new T.Color(s.bg);scene.fog=new T.FogExp2(s.bg,.034);key.color.setHex(s.key);rim.color.setHex(s.rim);environment(i);
 let ground=mat(s.ground,.34,.72);ground.bumpMap=texture;ground.bumpScale=.045;const plane=mesh(stageRoot,new T.PlaneGeometry(100,100),ground,0,-.12,0);plane.rotation.x=-Math.PI/2;
 let tile=mat(s.ground,.32,.65),tile2=mat(new T.Color(s.ground).multiplyScalar(.78),.18,.83);tile.bumpMap=tile2.bumpMap=texture;tile.bumpScale=tile2.bumpScale=.025;
 for(let x=-8;x<=8;x++)for(let z=-4;z<=4;z++){let o=box(stageRoot,(x+z)%2?tile:tile2,.985,.12,.985,x,-.06,z);o.castShadow=false;}
@@ -28,6 +44,16 @@ let glow=new T.MeshBasicMaterial({color:s.glow}),steel=mat(i===2?0x7a6550:0x2934
 let ring=mesh(stageRoot,new T.RingGeometry(6.1,6.15,96),glow,0,.012,0);ring.rotation.x=-Math.PI/2;
 for(let j=-7;j<=7;j++){let x=j*2.2;if(i===2){mesh(stageRoot,new T.CylinderGeometry(.37,.51,5,20),steel,x,2.4,-6);box(stageRoot,dark,1.2,.25,1.2,x,5,-6);}else if(i===0){box(stageRoot,steel,1.1,4.8,1,x,2.4,-6);box(stageRoot,glow,.075,1.9,.08,x,2.65,-5.46);}else{let h=2+(Math.abs(j*37)%9);box(stageRoot,dark,1.8,h,2,x,h/2,-10);for(let k=1;k<h;k++)if((j+k)%3===0)box(stageRoot,glow,.35,.1,.05,x,k,-8.98);}}
 box(stageRoot,steel,35,.32,.75,0,i===2?5.25:1,-5.5);
+// Layered scene silhouettes, structural detail and practical lights.
+if(i===0){
+ for(let j=-3;j<=3;j++){const x=j*4.5;box(stageRoot,steel,.22,5,.22,x,2.5,-4.9);box(stageRoot,steel,4.5,.18,.24,x,4.95,-4.9);box(stageRoot,dark,3.5,1.3,.18,x,1,-5.4);for(let k=0;k<4;k++)box(stageRoot,steel,3.2,.035,.06,x,.55+k*.27,-5.27);}
+ for(let j=-2;j<=2;j++){box(stageRoot,steel,2.6,.16,.8,j*5,5.4,-3.7);box(stageRoot,glow,2.2,.07,.35,j*5,5.28,-3.7);}
+}else if(i===1){
+ for(let j=-10;j<=10;j++){const h=4+(Math.abs(j*17)%11),x=j*2.8;box(stageRoot,dark,2.35,h,2.7,x,h/2,-17);for(let k=1;k<h;k+=2)for(let w=-1;w<=1;w++)if((j+k+w)%3)box(stageRoot,glow,.12,.18,.035,x+w*.65,k,-15.62);}
+ for(let j=-7;j<=7;j++){box(stageRoot,steel,.12,1.1,.14,j*2,.55,-4.7);}box(stageRoot,steel,30,.12,.12,0,1.12,-4.7);
+}else{
+ for(let j=-3;j<=3;j++){const x=j*4.6;box(stageRoot,dark,4.4,.25,2,x,4.9,-6);box(stageRoot,steel,4.3,.22,2.45,x,5.2,-6);box(stageRoot,dark,3.8,.18,2.9,x,5.42,-6);for(let k=0;k<3;k++)box(stageRoot,steel,1.15+k*.4,.16,.95+k*.25,x,.08+k*.12,-5.25);}
+}
 for(let j=-1;j<=1;j++){let l=new T.PointLight(s.glow,18,8);l.position.set(j*5,2,-4.4);stageRoot.add(l);}
 }
 // Human assets are loaded lazily and cached by human-animation.js.
@@ -50,15 +76,42 @@ if(d.model)createHuman(d).then(human=>{
 return model;}
 function pair(next){if(ids.join()===next.join())return;models.forEach(m=>{m.dead=true;m.external?.dispose();dispose(m.root)});document.getElementById('assetStatus').textContent='Loading human fighters…';models=next.map(build);ids=next.slice();}
 const sparks=[];let sm=new T.MeshBasicMaterial({color:0xffc16f});for(let i=0;i<32;i++){let o=mesh(scene,new T.SphereGeometry(.038,6,5),sm);o.visible=false;sparks.push({o,v:new T.Vector3(),life:0});}
-let shake=0,lastHit=0;
+let shake=0,lastHit=0,history=[],replay=null,previousPhase='',previousRound=0,previousIds='',sampleTime=0;
 function pose(m,p,t,dt){
 m.root.position.set(p.x,p.y,p.z);m.root.rotation.y=p.face;
 const moving=Math.hypot(p.mx,p.mz)>.1;
-if(m.external){m.root.rotation.z=0;m.b.visible=false;animateHuman(m.external,p,dt);return;}
+if(m.external){m.root.rotation.z=T.MathUtils.lerp(m.root.rotation.z,p.hp>0&&p.hit&&p.hitKind!=='block'?-.035:0,1-Math.exp(-dt*14));m.b.visible=false;animateHuman(m.external,p,dt);return;}
 m.root.rotation.z=p.hp<=0?-1.45:0;if(!p.hp)m.root.position.y=.4;m.b.visible=true;
 let w=moving?Math.sin(t*13):0;m.b.position.y=1.13+Math.abs(w)*.035+Math.sin(t*3)*.012;m.b.rotation.set(p.hit?-.13:0,0,p.hit?.07:0);for(let i=0;i<2;i++){let [a,e]=m.arms[i],[h,k]=m.legs[i];a.rotation.set(-.85+w*.12*(i?1:-1),0,i?-.17:.17);e.rotation.x=-1.4;h.rotation.x=w*.47*(i?1:-1);k.rotation.x=Math.max(0,-h.rotation.x*.8);}if(p.guard)for(let [a,e] of m.arms){a.rotation.x=-1.55;e.rotation.x=-1.5;}
 if(p.attack){let f=Math.sin(Math.min(1,p.at/p.duration)*Math.PI);if(p.attack==='kick'||p.attack==='special'){m.legs[1][0].rotation.x=-f*1.95;m.legs[1][1].rotation.x=.2*(1-f);m.b.rotation.y=f*(p.attack==='special'?.62:.22);}else{let [a,e]=m.arms[p.attack==='heavy'?1:0];a.rotation.x=-.8-f*.86;e.rotation.x=-1.4*(1-f);m.b.rotation.y=f*.4;}}}
 camera.position.set(0,3,9);
-function render(state,dt,t,menu){arena(state.arena);pair(state.ids);if(state.hits!==lastHit){if(state.hits>lastHit){shake=.18;for(let p of sparks){p.life=.23+Math.random()*.23;p.o.position.set(...state.impact);p.v.set((Math.random()-.5)*8,Math.random()*5,(Math.random()-.5)*6);p.o.visible=true;}}lastHit=state.hits;}for(let p of sparks)if(p.life>0){p.life-=dt;p.o.position.addScaledVector(p.v,dt);p.v.y-=dt*9;p.o.visible=p.life>0;}
-models.forEach((m,i)=>pose(m,state.p[i],t,dt));if(models.length===2&&models.every(m=>m.external))document.getElementById('assetStatus').textContent='Rigged humans / combat animations ready';const [a,b]=state.p,mid=(a.x+b.x)/2,z=(a.z+b.z)/2;shake=Math.max(0,shake-dt);let target=menu?new T.Vector3(-1.5,2.7,7.8):new T.Vector3(mid+(Math.random()-.5)*shake,3.1,Math.max(7.8,Math.abs(a.x-b.x)*1.18+4.5)*(innerWidth/innerHeight<1.1?1.4:1)+z*.4);camera.position.lerp(target,.09);camera.lookAt(menu?-1.5:mid,1.28,z);renderer.render(scene,camera);}
+/** Store the final 1.35 seconds of authoritative snapshots for a visual-only KO replay.
+ * Replays never rewind the actual simulation, clock, scores or network messages. */
+function replayState(state,dt,menu){
+ const identity=state.ids.join(',')+':'+state.arena;
+ if(menu||state.round!==previousRound||identity!==previousIds||state.phase==='intro'){history=[];replay=null;sampleTime=0;}
+ previousRound=state.round;previousIds=identity;
+ if(!menu&&state.phase==='fight'){
+  sampleTime+=dt;
+  if(!history.length||sampleTime-history[history.length-1].t>=1/30){
+   history.push({t:sampleTime,state:structuredClone(state)});
+   while(history.length>1&&sampleTime-history[0].t>1.35)history.shift();
+  }
+ }else if(!menu&&previousPhase==='fight'&&state.phase==='roundover'&&state.p.some(p=>p.hp<=0)&&history.length>1){
+  sampleTime+=dt;history.push({t:sampleTime,state:structuredClone(state)});
+  replay={frames:history.slice(),clock:history[0].t,hold:.55};lastHit=history[0].state.hits;history=[];
+ }
+ previousPhase=state.phase;
+ if(!replay)return {state,active:false,dt};
+ const rate=.38,frames=replay.frames,end=frames[frames.length-1].t;
+ replay.clock=Math.min(end,replay.clock+dt*rate);
+ if(replay.clock>=end){replay.hold-=dt;if(replay.hold<=0){replay=null;return {state,active:false,dt};}}
+ let index=frames.findIndex(f=>f.t>=replay.clock);if(index<0)index=frames.length-1;
+ const next=frames[index],prev=frames[Math.max(0,index-1)],ratio=next.t===prev.t?1:(replay.clock-prev.t)/(next.t-prev.t);
+ const out=structuredClone(ratio>=1?next.state:prev.state);
+ for(let i=0;i<2;i++){const a=prev.state.p[i],b=next.state.p[i],p=out.p[i];for(const k of ['x','y','z'])p[k]=T.MathUtils.lerp(a[k],b[k],ratio);if(a.attack&&a.attack===b.attack)p.at=T.MathUtils.lerp(a.at,b.at,ratio);}
+ return {state:out,active:true,dt:dt*rate};
+}
+function render(state,dt,t,menu){const liveDt=dt;const view=replayState(state,dt,menu);state=view.state;dt=view.dt;arena(state.arena);pair(state.ids);if(state.hits!==lastHit){if(state.hits>lastHit){shake=.18;for(let p of sparks){p.life=.23+Math.random()*.23;p.o.position.set(...state.impact);p.v.set((Math.random()-.5)*8,Math.random()*5,(Math.random()-.5)*6);p.o.visible=true;}}lastHit=state.hits;}for(let p of sparks)if(p.life>0){p.life-=dt;p.o.position.addScaledVector(p.v,dt);p.v.y-=dt*9;p.o.visible=p.life>0;}
+models.forEach((m,i)=>pose(m,state.p[i],t,dt));if(models.length===2&&models.every(m=>m.external))document.getElementById('assetStatus').textContent='Rigged humans / combat animations ready';const [a,b]=state.p,mid=(a.x+b.x)/2,z=(a.z+b.z)/2;shake=Math.max(0,shake-dt);let target=menu?new T.Vector3(-1.5,2.7,7.8):new T.Vector3(mid+(Math.random()-.5)*shake,3.1,Math.max(7.8,Math.abs(a.x-b.x)*1.18+4.5)*(innerWidth/innerHeight<1.1?1.4:1)+z*.4);if(view.active){const angle=Math.sin(t*.7)*.35;target.set(mid+Math.sin(angle)*5.3,2.1,z+Math.cos(angle)*5.3);if(innerWidth/innerHeight<1.1)target.z+=1.5;}camera.position.lerp(target,1-Math.exp(-liveDt*(view.active?4:6)));camera.fov=T.MathUtils.lerp(camera.fov,view.active?36:42,1-Math.exp(-liveDt*5));camera.updateProjectionMatrix();camera.lookAt(menu?-1.5:mid,view.active?1.05:1.28,z);renderer.render(scene,camera);return view.active;}
 return {render,quality};}
