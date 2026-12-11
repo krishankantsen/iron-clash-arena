@@ -1,10 +1,17 @@
 /** Reproducible static build: vendor pinned, licensed GLBs and validate their skeletons and clips. */
-import {mkdir,copyFile,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdir,copyFile,writeFile,readFile,rm,cp} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {assetPaths,ASSET_SOURCE,HUMAN_CAST,REQUIRED_CLIPS} from '../human-assets.js';
 const dist='dist';
 await rm(dist,{recursive:true,force:true});await mkdir(dist,{recursive:true});
-for(const name of ['index.html','style.css','config.js','game.js','graphics.js','human-assets.js','human-animation.js','mocap-retarget.js','THIRD_PARTY_NOTICES.md'])await copyFile(name,join(dist,name));
+for(const name of ['index.html','style.css','config.js','game.js','graphics.js','human-assets.js','human-animation.js','mocap-retarget.js','safe-graphics.js','THIRD_PARTY_NOTICES.md'])await copyFile(name,join(dist,name));
+// Serve engine and signalling dependencies locally so a blocked CDN cannot stop the game.
+await mkdir(join(dist,'vendor','three'),{recursive:true});
+await cp('node_modules/three/build',join(dist,'vendor','three','build'),{recursive:true});
+await cp('node_modules/three/examples/jsm',join(dist,'vendor','three','examples','jsm'),{recursive:true});
+await copyFile('node_modules/peerjs/dist/peerjs.min.js',join(dist,'vendor','peerjs.min.js'));
+await copyFile('node_modules/three/LICENSE',join(dist,'vendor','three','LICENSE'));
+await copyFile('node_modules/peerjs/LICENSE',join(dist,'vendor','peerjs-LICENSE'));
 function inspect(bytes,path){
  if(bytes.length<20||bytes.toString('ascii',0,4)!=='glTF'||bytes.readUInt32LE(4)!==2||bytes.readUInt32LE(8)!==bytes.length)throw Error('Invalid GLB: '+path);
  const len=bytes.readUInt32LE(12);if(len>bytes.length-20||bytes.toString('ascii',16,20)!=='JSON')throw Error('Invalid JSON chunk: '+path);
