@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check game.js && node --check graphics.js && node --check human-animation.js && node --check human-assets.js && node --check config.js && node --check scripts/build.mjs && node --check mocap-retarget.js && node --check safe-graphics.js"
+    "check": "node --check game.js && node --check graphics.js && node --check human-animation.js && node --check human-assets.js && node --check config.js && node --check scripts/build.mjs && node --check mocap-retarget.js && node --check safe-graphics.js && npm test",
+    "test": "node scripts/smoke-test.mjs"
   },
   "dependencies": {
     "three": "0.170.0",
