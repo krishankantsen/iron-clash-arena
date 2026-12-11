@@ -26,3 +26,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The upstream retargeted asset distribution is identified as MIT by its authors in the README; the original upstream notices apply. CC0 motion assets may be used without attribution, but are credited above.
+
+HDR environment maps: Poly Haven, CC0 — industrial_workshop_foundry, hotel_rooftop_balcony, courtyard (https://polyhaven.com/). Downloaded at 1K resolution for optional image-based lighting.
