@@ -33,3 +33,36 @@ for(const [id,gender] of HUMAN_CAST){
  }
 }
 console.log('All eight character rigs and required animation clips verified.');
+
+/** Optional HDRI lighting: cache small CC0 1K probes in the static deployment.
+ * A failed download leaves the built-in studio environment available. */
+const hdrNames=['industrial_workshop_foundry','hotel_rooftop_balcony','courtyard'];
+await mkdir(join(dist,'assets','hdr'),{recursive:true});
+await Promise.all(hdrNames.map(async name=>{
+ try{
+  const url='https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/'+name+'_1k.hdr';
+  const res=await fetch(url,{signal:AbortSignal.timeout(20000)});
+  if(!res.ok)throw Error('HTTP '+res.status);
+  const bytes=Buffer.from(await res.arrayBuffer());
+  if(!/^#\?(RADIANCE|RGBE)/.test(bytes.toString('ascii',0,20)))throw Error('Invalid HDR header');
+  await writeFile(join(dist,'assets','hdr',name+'.hdr'),bytes);
+  console.log('HDRI',name,bytes.length,'bytes');
+ }catch(error){console.warn('HDRI fallback:',name,error.message);}
+}));
+/** Optional licensed, rig-retargeted motion capture GLBs.
+ * Only animation-only files whose named tracks match the selected Rocketbox rig
+ * are published. Original bundled animation remains available for missing clips. */
+const custom=[];
+await mkdir(join(dist,'assets','mocap'),{recursive:true});
+for(const [id] of HUMAN_CAST){
+ let bytes;try{bytes=await readFile(join('assets','mocap',id+'.glb'));}catch(error){if(error.code==='ENOENT')continue;throw error;}
+ const data=inspect(bytes,id+'.glb'),model=manifest.get('characters/'+id+'.glb'),names=new Set(model.nodes.map(n=>n.name));
+ if(!data.animations?.length)throw Error('No capture clips in '+id);
+ for(const clip of data.animations){
+  const coverage=clip.channels.filter(c=>names.has(data.nodes[c.target.node]?.name)).length/clip.channels.length;
+  if(!clip.name||!clip.channels.length||coverage<.80)throw Error('Incompatible capture clip '+id+': '+clip.name);
+ }
+ await writeFile(join(dist,'assets','mocap',id+'.glb'),bytes);custom.push(id);
+}
+await writeFile(join(dist,'assets','mocap','manifest.json'),JSON.stringify(custom));
+console.log('Optional motion capture overrides:',custom.length);
