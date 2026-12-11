@@ -1,10 +1,10 @@
 {
   "name": "iron-clash-arena",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check game.js && node --check graphics.js && node --check human-animation.js && node --check human-assets.js && node --check config.js"
+    "check": "node --check game.js && node --check graphics.js && node --check human-animation.js && node --check human-assets.js && node --check config.js && node --check scripts/build.mjs"
   }
 }
