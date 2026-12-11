@@ -6,7 +6,14 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname,sep} from 'node:path';
 import puppeteer from 'puppeteer-core';
-import chromium from '@sparticuz/chromium';
+// Vercel build workers do not always expose Lambda runtime detection variables.
+// Set them for the local test process only, before loading the Chromium package.
+if(process.env.VERCEL&&!process.env.CHROME_PATH){
+ process.env.AWS_EXECUTION_ENV='AWS_Lambda_nodejs22.x';
+ process.env.AWS_LAMBDA_JS_RUNTIME='nodejs22.x';
+ process.env.LD_LIBRARY_PATH=['/tmp/al2023/lib','/tmp/al2/lib','/tmp/aws/lib',process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
+}
+const {default:chromium}=await import('@sparticuz/chromium');
 const root=resolve('dist');
 const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.glb':'model/gltf-binary','.hdr':'application/octet-stream','.bvh':'text/plain','.wasm':'application/wasm'};
 const server=createServer(async(req,res)=>{
