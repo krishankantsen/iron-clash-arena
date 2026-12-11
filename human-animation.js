@@ -51,14 +51,14 @@ function groundFeet(actor,p){
 }
 function load(path){
  if(!cache.has(path)){
-  const promise=loader.loadAsync(localAsset(path)).catch(()=>loader.loadAsync(ASSET_SOURCE+path));
+  const promise=Promise.race([loader.loadAsync(localAsset(path)),new Promise((_,reject)=>setTimeout(()=>reject(Error('Local human asset timed out: '+path)),10000))]);
   cache.set(path,promise);promise.catch(()=>cache.delete(path));
  }
  return cache.get(path);
 }
 /** Clone a fresh skeleton and independent materials. Shared geometry is retained in the cache. */
-export async function createHuman(fighter){
- const [model,animation,capture,recordings]=await Promise.all([load(fighter.model),load('anims/anims_'+fighter.gender+'.glb'),customMotion(fighter),loadCaptureLibrary()]);
+export async function createHuman(fighter,{experimental=false}={}){
+ const [model,animation,capture,recordings]=await Promise.all([load(fighter.model),load('anims/anims_'+fighter.gender+'.glb'),experimental?customMotion(fighter):Promise.resolve(null),experimental?loadCaptureLibrary():Promise.resolve([])]);
  const object=skeletonClone(model.scene);object.updateMatrixWorld(true);
  const nodes=new Set();let skins=0;
  object.traverse(o=>{nodes.add(o.name);if(o.isSkinnedMesh)skins++;if(o.isMesh){o.castShadow=true;o.receiveShadow=false;o.frustumCulled=false;o.material=Array.isArray(o.material)?o.material.map(m=>m.clone()):o.material.clone();for(const material of Array.isArray(o.material)?o.material:[o.material]){const name=(material.name+' '+o.name).toLowerCase();if(/cloth|shirt|jacket|pants|trouser|uniform|suit|vest|robe/.test(name)&&!/skin|face|hair|eye/.test(name)){material.roughness=.88;material.metalness=0;material.color?.lerp(new T.Color(fighter.color),.18);}}}});
@@ -93,7 +93,7 @@ export async function createHuman(fighter){
   try{const {clip,contact}=retargetCapture(entry,object);clips.set(clip.name,mixer.clipAction(clip));recorded.set(move,{name:clip.name,contact});}
   catch(error){console.warn('Capture rig fallback:',fighter.name,name,error.message);}
  }
- const result={wrapper,object,mixer,clips,recorded,legs:findLegs(object),floorOffset:null,savedPose:[],current:null,signature:'',lastAttackTime:-1,lastY:0,landing:0,dispose(){
+ const result={wrapper,object,mixer,clips,recorded,experimental,legs:experimental?findLegs(object):[],floorOffset:null,savedPose:[],current:null,signature:'',lastAttackTime:-1,lastY:0,landing:0,dispose(){
    mixer.stopAllAction();mixer.uncacheRoot(object);wrapper.removeFromParent();
    object.traverse(o=>{if(o.isMesh)for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();});
  }};
@@ -150,5 +150,5 @@ export function animateHuman(actor,p,dt){
  // Keep attack playback on the authoritative clock, including during a replay.
  if(p.attack&&actor.current&&capturedTime===null){const desired=Math.min(actor.current.getClip().duration,p.at*Math.abs(rate));if(Math.abs(actor.current.time-desired)>.09){actor.current.time=desired;actor.mixer.update(0);}}
  actor.wrapper.rotation.y=T.MathUtils.lerp(actor.wrapper.rotation.y,moving&&!p.attack&&!p.hit&&!p.guard?T.MathUtils.clamp(lateral*.32,-.32,.32):0,1-Math.exp(-dt*12));
- groundFeet(actor,p);
+ if(actor.experimental)groundFeet(actor,p);
 }
