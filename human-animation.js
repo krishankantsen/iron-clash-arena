@@ -2,6 +2,7 @@ import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {clone as skeletonClone} from 'three/addons/utils/SkeletonUtils.js';
 import {ASSET_SOURCE,localAsset,REQUIRED_CLIPS} from './human-assets.js';
+import {loadCaptureLibrary,retargetCapture} from './mocap-retarget.js';
 const loader=new GLTFLoader(), cache=new Map();
 let customManifest;
 async function customMotion(fighter){
@@ -57,7 +58,7 @@ function load(path){
 }
 /** Clone a fresh skeleton and independent materials. Shared geometry is retained in the cache. */
 export async function createHuman(fighter){
- const [model,animation,capture]=await Promise.all([load(fighter.model),load('anims/anims_'+fighter.gender+'.glb'),customMotion(fighter)]);
+ const [model,animation,capture,recordings]=await Promise.all([load(fighter.model),load('anims/anims_'+fighter.gender+'.glb'),customMotion(fighter),loadCaptureLibrary()]);
  const object=skeletonClone(model.scene);object.updateMatrixWorld(true);
  const nodes=new Set();let skins=0;
  object.traverse(o=>{nodes.add(o.name);if(o.isSkinnedMesh)skins++;if(o.isMesh){o.castShadow=true;o.receiveShadow=false;o.frustumCulled=false;o.material=Array.isArray(o.material)?o.material.map(m=>m.clone()):o.material.clone();for(const material of Array.isArray(o.material)?o.material:[o.material]){const name=(material.name+' '+o.name).toLowerCase();if(/cloth|shirt|jacket|pants|trouser|uniform|suit|vest|robe/.test(name)&&!/skin|face|hair|eye/.test(name)){material.roughness=.88;material.metalness=0;material.color?.lerp(new T.Color(fighter.color),.18);}}}});
@@ -74,7 +75,25 @@ export async function createHuman(fighter){
    clips.set(clip.name,mixer.clipAction(new T.AnimationClip(clip.name,clip.duration,tracks)));
  }
  for(const name of REQUIRED_CLIPS)if(!clips.has(name))throw Error('Missing compatible animation: '+name);
- const result={wrapper,object,mixer,clips,legs:findLegs(object),floorOffset:null,savedPose:[],current:null,signature:'',lastAttackTime:-1,lastY:0,landing:0,dispose(){
+ const recorded=new Map();
+ // Per-character style selection keeps the captured movement category aligned with the input.
+ const choices={
+  Ronin:{punch:'quick_jab',kick:'front_kick',heavy:'power_burst',special:'side_kick'},
+  Titan:{punch:'light_punch',heavy:'power_burst'},
+  Viper:{punch:'quick_jab',kick:'snap_kick',special:'side_kick'},
+  Phantom:{punch:'light_punch',heavy:'quick_jab'},
+  Blaze:{punch:'quick_jab',kick:'snap_kick',heavy:'power_burst',special:'front_kick'},
+  Atlas:{heavy:'power_burst'},
+  Frost:{punch:'light_punch',kick:'front_kick',special:'side_kick'},
+  Raven:{punch:'quick_jab',kick:'front_kick',heavy:'power_burst',special:'side_kick'}
+ };
+ for(const [move,name] of Object.entries(choices[fighter.name]||{})){
+  const entry=recordings.find(r=>r.name===name);
+  if(!entry)continue;
+  try{const {clip,contact}=retargetCapture(entry,object);clips.set(clip.name,mixer.clipAction(clip));recorded.set(move,{name:clip.name,contact});}
+  catch(error){console.warn('Capture rig fallback:',fighter.name,name,error.message);}
+ }
+ const result={wrapper,object,mixer,clips,recorded,legs:findLegs(object),floorOffset:null,savedPose:[],current:null,signature:'',lastAttackTime:-1,lastY:0,landing:0,dispose(){
    mixer.stopAllAction();mixer.uncacheRoot(object);wrapper.removeFromParent();
    object.traverse(o=>{if(o.isMesh)for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();});
  }};
@@ -90,9 +109,22 @@ export function animateHuman(actor,p,dt){
  actor.savedPose.length=0;
  if(actor.lastY>.025&&!air)actor.landing=.15;
  actor.landing=Math.max(0,actor.landing-dt);actor.lastY=p.y;
- let name,loop=false,rate=1,fade=.10,reverse=false;
+ let name,loop=false,rate=1,fade=.10,reverse=false,capturedTime=null;
  if(p.hp<=0){name='ko';fade=.09;}
- else if(p.attack){name=attackNames[p.attack];fade=.055;rate=actor.clips.get(name).getClip().duration/Math.max(.1,p.duration);}
+ else if(p.attack){
+  const capture=actor.recorded.get(p.attack);
+  name=capture?.name||attackNames[p.attack];fade=.055;
+  const length=actor.clips.get(name).getClip().duration;
+  rate=length/Math.max(.1,p.duration);
+  if(capture){
+   // Warp the estimated recorded contact to the simulation's fixed contact phase.
+   const hitPhase={punch:.14/.42,kick:.26/.60,heavy:.22/.60,special:.32/.80}[p.attack];
+   const progress=T.MathUtils.clamp(p.at/Math.max(.1,p.duration),0,1);
+   const contact=T.MathUtils.clamp(capture.contact,.1,.9);
+   const phase=progress<=hitPhase?progress/hitPhase*contact:contact+(progress-hitPhase)/(1-hitPhase)*(1-contact);
+   capturedTime=phase*length;rate=0;
+  }
+ }
  else if(p.hit){name=p.hitKind==='block'?'block':'hit_head';fade=.045;rate=p.hitKind==='special'?1.15:p.hitKind==='heavy'?1.5:2.1;}
  else if(p.guard){name='block';fade=.08;rate=1.8;}
  else if(air){name=p.vy>2.5?'jump_start':'jump_loop';loop=name==='jump_loop';rate=1.3;}
@@ -108,14 +140,15 @@ export function animateHuman(actor,p,dt){
   const previous=actor.current;action.reset();action.enabled=true;action.setEffectiveWeight(1);action.setEffectiveTimeScale(rate);
   action.setLoop(loop?T.LoopRepeat:T.LoopOnce,loop?Infinity:1);action.clampWhenFinished=!loop;
   if(reverse)action.time=Math.max(0,action.getClip().duration-.001);
-  if(p.attack)action.time=Math.min(action.getClip().duration,Math.max(0,p.at*rate));
+  if(p.attack)action.time=capturedTime??Math.min(action.getClip().duration,Math.max(0,p.at*rate));
   action.play();if(previous&&previous!==action)previous.crossFadeTo(action,fade,false);
   actor.current=action;actor.signature=signature;
  }else action.setEffectiveTimeScale(rate);
  actor.lastAttackTime=p.attack?p.at:-1;
+ if(capturedTime!==null)action.time=capturedTime;
  actor.mixer.update(dt);
  // Keep attack playback on the authoritative clock, including during a replay.
- if(p.attack&&actor.current){const desired=Math.min(actor.current.getClip().duration,p.at*Math.abs(rate));if(Math.abs(actor.current.time-desired)>.09){actor.current.time=desired;actor.mixer.update(0);}}
+ if(p.attack&&actor.current&&capturedTime===null){const desired=Math.min(actor.current.getClip().duration,p.at*Math.abs(rate));if(Math.abs(actor.current.time-desired)>.09){actor.current.time=desired;actor.mixer.update(0);}}
  actor.wrapper.rotation.y=T.MathUtils.lerp(actor.wrapper.rotation.y,moving&&!p.attack&&!p.hit&&!p.guard?T.MathUtils.clamp(lateral*.32,-.32,.32):0,1-Math.exp(-dt*12));
  groundFeet(actor,p);
 }
