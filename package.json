@@ -6,10 +6,15 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node --check game.js && node --check graphics.js && node --check human-animation.js && node --check human-assets.js && node --check config.js && node --check scripts/build.mjs && node --check mocap-retarget.js && node --check safe-graphics.js && npm test",
-    "test": "node scripts/smoke-test.mjs"
+    "test": "node scripts/smoke-test.mjs",
+    "test:browser": "node scripts/browser-test.mjs"
   },
   "dependencies": {
     "three": "0.170.0",
     "peerjs": "1.5.5"
+  },
+  "devDependencies": {
+    "puppeteer-core": "23.11.1",
+    "@sparticuz/chromium": "131.0.1"
   }
 }
