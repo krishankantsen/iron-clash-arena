@@ -4,7 +4,7 @@ import {dirname,join} from 'node:path';
 import {assetPaths,ASSET_SOURCE,HUMAN_CAST,REQUIRED_CLIPS} from '../human-assets.js';
 const dist='dist';
 await rm(dist,{recursive:true,force:true});await mkdir(dist,{recursive:true});
-for(const name of ['index.html','style.css','config.js','game.js','graphics.js','human-assets.js','human-animation.js','THIRD_PARTY_NOTICES.md'])await copyFile(name,join(dist,name));
+for(const name of ['index.html','style.css','config.js','game.js','graphics.js','human-assets.js','human-animation.js','mocap-retarget.js','THIRD_PARTY_NOTICES.md'])await copyFile(name,join(dist,name));
 function inspect(bytes,path){
  if(bytes.length<20||bytes.toString('ascii',0,4)!=='glTF'||bytes.readUInt32LE(4)!==2||bytes.readUInt32LE(8)!==bytes.length)throw Error('Invalid GLB: '+path);
  const len=bytes.readUInt32LE(12);if(len>bytes.length-20||bytes.toString('ascii',16,20)!=='JSON')throw Error('Invalid JSON chunk: '+path);
@@ -66,3 +66,39 @@ for(const [id] of HUMAN_CAST){
 }
 await writeFile(join(dist,'assets','mocap','manifest.json'),JSON.stringify(custom));
 console.log('Optional motion capture overrides:',custom.length);
+
+/** Fetch human BVH takes from G1 Moves (CC BY 4.0). Use a resolved immutable source
+ * revision for all downloads in this build; only validated text is published. */
+const sourceBase='https://huggingface.co/datasets/exptech/g1-moves';
+const captureSpecs=[
+ {id:'M_ShortMove12',name:'quick_jab',limb:'hand'},
+ {id:'M_ShortMove14',name:'light_punch',limb:'hand'},
+ {id:'M_ShortMove13',name:'snap_kick',limb:'foot'},
+ {id:'M_Move18',name:'front_kick',limb:'foot'},
+ {id:'M_Move10',name:'side_kick',limb:'foot'},
+ {id:'M_ShortMove16',name:'power_burst',limb:'hand'}
+];
+const captureDir=join(dist,'assets','capture');await mkdir(captureDir,{recursive:true});
+let revision;
+try{
+ const res=await fetch('https://huggingface.co/api/datasets/exptech/g1-moves',{signal:AbortSignal.timeout(15000)});
+ if(!res.ok)throw Error('HTTP '+res.status);
+ const meta=await res.json();
+ if(!/^[0-9a-f]{40}$/.test(meta.sha||''))throw Error('Missing immutable revision');
+ revision=meta.sha;
+}catch(error){console.warn('Capture metadata unavailable:',error.message);}
+const captured=revision?await Promise.all(captureSpecs.map(async spec=>{
+ try{
+  const url=sourceBase+'/resolve/'+revision+'/karate/'+spec.id+'/capture/'+spec.id+'.bvh';
+  const res=await fetch(url,{signal:AbortSignal.timeout(25000)});if(!res.ok)throw Error('HTTP '+res.status);
+  const bytes=Buffer.from(await res.arrayBuffer());
+  if(bytes.length>16_000_000||bytes.length<1000)throw Error('Unexpected BVH size');
+  const data=bytes.toString('utf8'),frames=Number(data.match(/Frames:\s*(\d+)/i)?.[1]),time=Number(data.match(/Frame Time:\s*([\d.]+)/i)?.[1]);
+  if(!/^\s*HIERARCHY\s+ROOT\s+/i.test(data)||!Number.isFinite(frames)||frames<10||!Number.isFinite(time)||time<=0||frames*time>130)throw Error('Malformed BVH');
+  const file=spec.name+'.bvh';await writeFile(join(captureDir,file),bytes);
+  console.log('Human capture ready:',spec.name,frames,'frames');
+  return {...spec,file,source:url,revision,license:'CC-BY-4.0'};
+ }catch(error){console.warn('Human capture fallback:',spec.name,error.message);return null;}
+})): [];
+await writeFile(join(captureDir,'manifest.json'),JSON.stringify(captured.filter(Boolean),null,2));
+console.log('Validated human BVH takes:',captured.filter(Boolean).length,'/',captureSpecs.length);
