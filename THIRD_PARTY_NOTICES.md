@@ -28,3 +28,5 @@ SOFTWARE.
 The upstream retargeted asset distribution is identified as MIT by its authors in the README; the original upstream notices apply. CC0 motion assets may be used without attribution, but are credited above.
 
 HDR environment maps: Poly Haven, CC0 — industrial_workshop_foundry, hotel_rooftop_balcony, courtyard (https://polyhaven.com/). Downloaded at 1K resolution for optional image-based lighting.
+
+G1 Moves motion capture: Experiential Technologies / Mitch Chaiet; martial arts performed by Mike Gassaway. Source: https://huggingface.co/datasets/exptech/g1-moves (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Modified by Iron Clash: automatic strike-window extraction, rotation-only humanoid retargeting, in-place playback and contact-time warping. Source revision and individual source URLs are recorded in assets/capture/manifest.json. No endorsement implied.
