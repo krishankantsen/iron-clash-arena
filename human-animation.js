@@ -3,6 +3,43 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {clone as skeletonClone} from 'three/addons/utils/SkeletonUtils.js';
 import {ASSET_SOURCE,localAsset,REQUIRED_CLIPS} from './human-assets.js';
 const loader=new GLTFLoader(), cache=new Map();
+const v=()=>new T.Vector3();
+const q=()=>new T.Quaternion();
+/** Resolve common Rocketbox/Mixamo lower-limb aliases without relying on mesh names. */
+function findLegs(object){
+ const bones=[];object.traverse(o=>{if(o.isBone)bones.push(o);});
+ const normalize=name=>name.toLowerCase().replace(/[^a-z0-9]/g,'');
+ const find=(side,terms)=>bones.find(b=>{const n=normalize(b.name);return terms.some(term=>n.endsWith(side+term)||n.endsWith((side==='l'?'left':'right')+term)||n.endsWith(term+side));});
+ return ['l','r'].map(side=>({hip:find(side,['thigh','upleg','upperleg']),knee:find(side,['calf','leg','lowerleg','shin']),foot:find(side,['foot','ankle']),lock:null})).filter(l=>l.hip&&l.knee&&l.foot&&l.hip!==l.knee&&l.knee!==l.foot);
+}
+/** Rotate one joint toward a target using world-space CCD, preserving its local hierarchy. */
+function aim(joint,foot,target,weight){
+ const origin=joint.getWorldPosition(v()),from=foot.getWorldPosition(v()).sub(origin),to=target.clone().sub(origin);
+ if(from.lengthSq()<1e-7||to.lengthSq()<1e-7)return;
+ const delta=q().setFromUnitVectors(from.normalize(),to.normalize());
+ const world=joint.getWorldQuaternion(q()),parent=joint.parent?.getWorldQuaternion(q())||q();
+ const desired=parent.invert().multiply(delta.multiply(world));
+ joint.quaternion.slerp(desired,weight);joint.updateMatrixWorld(true);
+}
+/** Ground-contact correction; feet lock only during low, planted phases.
+ * Animated kicks and airborne frames are intentionally left untouched. */
+function groundFeet(actor,p){
+ if(p.attack||p.hit||p.hp<=0||p.y>.04){for(const l of actor.legs)l.lock=null;return;}
+ actor.wrapper.updateWorldMatrix(true,true);
+ const positions=actor.legs.map(l=>l.foot.getWorldPosition(v()));
+ if(!positions.length)return;
+ const base=actor.wrapper.getWorldPosition(v()).y;
+ if(actor.floorOffset===null)actor.floorOffset=Math.max(.015,Math.min(.22,...positions.map(x=>x.y-base)));
+ const floor=base+actor.floorOffset;
+ actor.legs.forEach((l,i)=>{
+  const current=positions[i],height=current.y-floor;
+  if(height>.09){l.lock=null;return;}
+  if(!l.lock||l.lock.distanceTo(current)>.25)l.lock=new T.Vector3(current.x,floor,current.z);
+  const target=l.lock.clone();target.y=floor;
+  actor.savedPose.push([l.hip,l.hip.quaternion.clone()],[l.knee,l.knee.quaternion.clone()]);
+  for(let n=0;n<3;n++){aim(l.knee,l.foot,target,.65);aim(l.hip,l.foot,target,.55);}
+ });
+}
 function load(path){
  if(!cache.has(path)){
   const promise=loader.loadAsync(localAsset(path)).catch(()=>loader.loadAsync(ASSET_SOURCE+path));
@@ -29,7 +66,7 @@ export async function createHuman(fighter){
    clips.set(clip.name,mixer.clipAction(new T.AnimationClip(clip.name,clip.duration,tracks)));
  }
  for(const name of REQUIRED_CLIPS)if(!clips.has(name))throw Error('Missing compatible animation: '+name);
- const result={wrapper,object,mixer,clips,current:null,signature:'',lastAttackTime:-1,lastY:0,landing:0,dispose(){
+ const result={wrapper,object,mixer,clips,legs:findLegs(object),floorOffset:null,savedPose:[],current:null,signature:'',lastAttackTime:-1,lastY:0,landing:0,dispose(){
    mixer.stopAllAction();mixer.uncacheRoot(object);wrapper.removeFromParent();
    object.traverse(o=>{if(o.isMesh)for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();});
  }};
@@ -39,17 +76,22 @@ const attackNames={punch:'jab',kick:'kick_front',heavy:'cross',special:'kick_rou
 /** Play attacks once at game-clock speed; locomotion loops; knockouts stay on their final frame. */
 export function animateHuman(actor,p,dt){
  const moving=Math.hypot(p.mx,p.mz)>.1,forward=p.mx*Math.sin(p.face)+p.mz*Math.cos(p.face);
- const speed=Math.hypot(p.mx,p.mz),air=p.y>.025;
+ const speed=Math.hypot(p.mx,p.mz),air=p.y>.025,lateral=p.mx*Math.cos(p.face)-p.mz*Math.sin(p.face);
+ // Undo last frame's procedural correction before evaluating animation tracks.
+ for(const [bone,rotation] of actor.savedPose)bone.quaternion.copy(rotation);
+ actor.savedPose.length=0;
  if(actor.lastY>.025&&!air)actor.landing=.15;
  actor.landing=Math.max(0,actor.landing-dt);actor.lastY=p.y;
  let name,loop=false,rate=1,fade=.10,reverse=false;
  if(p.hp<=0){name='ko';fade=.09;}
  else if(p.attack){name=attackNames[p.attack];fade=.055;rate=actor.clips.get(name).getClip().duration/Math.max(.1,p.duration);}
- else if(p.hit){name='hit_head';fade=.055;rate=2.1;}
+ else if(p.hit){name=p.hitKind==='block'?'block':'hit_head';fade=.045;rate=p.hitKind==='special'?1.15:p.hitKind==='heavy'?1.5:2.1;}
  else if(p.guard){name='block';fade=.08;rate=1.8;}
  else if(air){name=p.vy>2.5?'jump_start':'jump_loop';loop=name==='jump_loop';rate=1.3;}
  else if(actor.landing){name='jump_land';rate=2;}
- else if(moving){name='walk';loop=true;reverse=forward<-.15;rate=(reverse?-1:1)*Math.max(.8,Math.min(2.2,speed*1.5));}
+ else if(moving){const side=Math.abs(lateral)>Math.abs(forward)*1.2;
+  const sideClip=side?[...actor.clips.keys()].find(n=>new RegExp('(?:strafe|sidestep|side_step).*'+(lateral>0?'right|(?:right).*(?:strafe|sidestep)':'left|(?:left).*(?:strafe|sidestep)'),'i').test(n)):null;
+  name=sideClip||'walk';loop=true;reverse=!sideClip&&forward<-.15;rate=(reverse?-1:1)*Math.max(.75,Math.min(2.0,speed*(side?1.15:1.5)));}
  else{name='guard';loop=true;}
  const action=actor.clips.get(name)||actor.clips.get('guard');
  const signature=name+(reverse?':reverse':'');
@@ -64,4 +106,8 @@ export function animateHuman(actor,p,dt){
  }else action.setEffectiveTimeScale(rate);
  actor.lastAttackTime=p.attack?p.at:-1;
  actor.mixer.update(dt);
+ // Keep attack playback on the authoritative clock, including during a replay.
+ if(p.attack&&actor.current){const desired=Math.min(actor.current.getClip().duration,p.at*Math.abs(rate));if(Math.abs(actor.current.time-desired)>.09){actor.current.time=desired;actor.mixer.update(0);}}
+ actor.wrapper.rotation.y=T.MathUtils.lerp(actor.wrapper.rotation.y,moving&&!p.attack&&!p.hit&&!p.guard?T.MathUtils.clamp(lateral*.32,-.32,.32):0,1-Math.exp(-dt*12));
+ groundFeet(actor,p);
 }
