@@ -3,6 +3,14 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {clone as skeletonClone} from 'three/addons/utils/SkeletonUtils.js';
 import {ASSET_SOURCE,localAsset,REQUIRED_CLIPS} from './human-assets.js';
 const loader=new GLTFLoader(), cache=new Map();
+let customManifest;
+async function customMotion(fighter){
+ const id=fighter.model.split('/').pop().replace(/\.glb$/,'');
+ customManifest??=fetch('./assets/mocap/manifest.json').then(r=>r.ok?r.json():[]).catch(()=>[]);
+ const list=await customManifest;
+ if(!Array.isArray(list)||!list.includes(id))return null;
+ return loader.loadAsync('./assets/mocap/'+id+'.glb').catch(error=>{console.warn('Optional capture unavailable',id,error);return null;});
+}
 const v=()=>new T.Vector3();
 const q=()=>new T.Quaternion();
 /** Resolve common Rocketbox/Mixamo lower-limb aliases without relying on mesh names. */
@@ -49,17 +57,17 @@ function load(path){
 }
 /** Clone a fresh skeleton and independent materials. Shared geometry is retained in the cache. */
 export async function createHuman(fighter){
- const [model,animation]=await Promise.all([load(fighter.model),load('anims/anims_'+fighter.gender+'.glb')]);
+ const [model,animation,capture]=await Promise.all([load(fighter.model),load('anims/anims_'+fighter.gender+'.glb'),customMotion(fighter)]);
  const object=skeletonClone(model.scene);object.updateMatrixWorld(true);
  const nodes=new Set();let skins=0;
- object.traverse(o=>{nodes.add(o.name);if(o.isSkinnedMesh)skins++;if(o.isMesh){o.castShadow=true;o.receiveShadow=false;o.frustumCulled=false;o.material=Array.isArray(o.material)?o.material.map(m=>m.clone()):o.material.clone();}});
+ object.traverse(o=>{nodes.add(o.name);if(o.isSkinnedMesh)skins++;if(o.isMesh){o.castShadow=true;o.receiveShadow=false;o.frustumCulled=false;o.material=Array.isArray(o.material)?o.material.map(m=>m.clone()):o.material.clone();for(const material of Array.isArray(o.material)?o.material:[o.material]){const name=(material.name+' '+o.name).toLowerCase();if(/cloth|shirt|jacket|pants|trouser|uniform|suit|vest|robe/.test(name)&&!/skin|face|hair|eye/.test(name)){material.roughness=.88;material.metalness=0;material.color?.lerp(new T.Color(fighter.color),.18);}}}});
  if(!skins)throw Error('Human mesh has no skeleton');
  const bounds=new T.Box3().setFromObject(object,true),size=bounds.getSize(new T.Vector3());
  if(!Number.isFinite(size.y)||size.y<.01)throw Error('Invalid human bounds');
  // Preserve proportions, normalize only overall scale. Game units use 2.22 as fighter height.
  const wrapper=new T.Group(), scale=2.22/size.y;object.scale.multiplyScalar(scale);object.position.y-=bounds.min.y*scale;wrapper.add(object);
  const mixer=new T.AnimationMixer(object),clips=new Map();
- for(const clip of animation.animations){
+ for(const clip of [...animation.animations,...(capture?.animations||[])]){
    // Ignore tracks not present in this rig instead of creating a wall of binding warnings.
    const tracks=clip.tracks.filter(t=>{try{return nodes.has(T.PropertyBinding.parseTrackName(t.name).nodeName);}catch{return false;}});
    if(tracks.length<clip.tracks.length*.80)continue;
